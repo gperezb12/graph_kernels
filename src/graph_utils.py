@@ -1,15 +1,10 @@
-
-from typing import Hashable, Iterator, List, Sequence, Tuple
+from typing import Hashable, List, Sequence, Tuple
 
 import matplotlib.pyplot as plt
 import networkx as nx
 import numpy as np
+from scipy.linalg import sqrtm
 
-EdgeRef = Tuple[Hashable, Hashable] | Tuple[Hashable, Hashable, Hashable]
-NonTreeEdgeRecord = (
-    Tuple[Hashable, Hashable, float]
-    | Tuple[Hashable, Hashable, Hashable, float]
-)
 
 def plot_weighted_graph(G: nx.Graph, seed: int = 42) -> None:
     """Plot an undirected weighted NetworkX graph with edge weights.
@@ -30,20 +25,52 @@ def plot_weighted_graph(G: nx.Graph, seed: int = 42) -> None:
         node_size=20,
         node_color="lightblue",
         font_size=10,
-        edge_color="gray"
+        edge_color="gray",
     )
 
-    
     edge_labels = nx.get_edge_attributes(G, "weight")
-    '''
-    nx.draw_networkx_edge_labels(
-        G,
-        pos,
-        edge_labels=edge_labels,
-        font_size=10
-    )
-    '''
+    nx.draw_networkx_edge_labels(G, pos, edge_labels=edge_labels, font_size=10)
     plt.show()
+
+def plot_weighted_graphs(graphs: List[nx.Graph], cols: int = 4, seed: int = 42) -> None:
+    """Plot a list of undirected weighted NetworkX graphs in a grid layout.
+
+    Parameters
+    ----------
+    graphs : list of networkx.Graph
+        Graphs with numeric "weight" edge attributes.
+    cols : int, optional
+        Number of columns in the subplot grid.
+    seed : int, optional
+        Seed for layout reproducibility.
+    """
+    n = len(graphs)
+    rows = (n + cols - 1) // cols
+    fig, axes = plt.subplots(rows, cols, figsize=(cols * 3, rows * 3))
+    axes = np.array(axes).flatten()
+
+    for i, G in enumerate(graphs):
+        ax = axes[i]
+        pos = nx.spring_layout(G, seed=seed)
+        nx.draw(
+            G,
+            pos,
+            ax=ax,
+            with_labels=False,
+            node_size=20,
+            node_color="lightblue",
+            edge_color="gray",
+        )
+        title = G.graph.get("name", f"G{i + 1}")
+        ax.set_title(title, fontsize=8)
+
+    for j in range(n, len(axes)):
+        axes[j].set_visible(False)
+
+    plt.tight_layout()
+    plt.show()
+
+
 
 def _deterministic_orient(
     u: Hashable,
@@ -63,107 +90,18 @@ def _undirected_edge_key(u: Hashable, v: Hashable) -> frozenset:
     return frozenset((u, v))
 
 
-def _edge_id(
-    u: Hashable,
-    v: Hashable,
-    key: Hashable | None,
-) -> Tuple[frozenset, Hashable | None]:
-    """ID for an undirected edge preserving multigraph edge keys."""
-    return (_undirected_edge_key(u, v), key)
-
-
-def _iter_edges_with_keys(
-    G: nx.Graph,
-) -> Iterator[Tuple[Hashable, Hashable, Hashable | None, dict]]:
-    """Yield edges as (u, v, key, data) for graph and multigraph inputs."""
-    if G.is_multigraph():
-        for u, v, key, data in G.edges(keys=True, data=True):
-            yield u, v, key, data
-        return
-
-    for u, v, data in G.edges(data=True):
-        yield u, v, None, data
-
-
-def _edge_ref(
-    u: Hashable,
-    v: Hashable,
-    key: Hashable | None,
-    *,
-    include_keys: bool,
-) -> EdgeRef:
-    """Build an oriented edge reference, keyed only for multigraphs."""
-    if include_keys:
-        return (u, v, key)
-    return (u, v)
-
-
-def _edge_ref_endpoints(edge: EdgeRef) -> Tuple[Hashable, Hashable]:
-    """Return endpoints from an edge reference."""
-    return (edge[0], edge[1])
-
-
-def _edge_ref_key(edge: EdgeRef) -> Hashable | None:
-    """Return key from an edge reference (None for simple graphs)."""
-    if len(edge) == 3:
-        return edge[2]
-    return None
-
-
-def _non_tree_edge_ref(edge: NonTreeEdgeRecord) -> EdgeRef:
-    """Return the edge reference part of a non-tree edge record."""
-    if len(edge) == 4:
-        u, v, key, _ = edge
-        return (u, v, key)
-    u, v, _ = edge
-    return (u, v)
-
-
-def _resolve_edge_key(
-    G: nx.Graph,
-    u: Hashable,
-    v: Hashable,
-    key: Hashable | None = None,
-) -> Hashable | None:
-    """Resolve an edge key on multigraphs using deterministic fallback."""
-    if not G.is_multigraph():
-        return None
-    if key is not None:
-        return key
-
-    keyed_data = G[u][v]
-    if len(keyed_data) == 1:
-        return next(iter(keyed_data))
-    return min(keyed_data, key=lambda candidate: repr(candidate))
-
-
-def _edge_weight(
-    G: nx.Graph,
-    u: Hashable,
-    v: Hashable,
-    key: Hashable | None = None,
-) -> float:
-    """Return edge weight for graph or multigraph edges."""
-    if G.is_multigraph():
-        resolved_key = _resolve_edge_key(G, u, v, key=key)
-        return float(G[u][v][resolved_key]["weight"])
-
-    return float(G[u][v]["weight"])
-
-
 def _other_tree_incident_length(
     T: nx.Graph,
     endpoint: Hashable,
     excluded_neighbor: Hashable,
 ) -> float:
-    """Length of the shortest tree edge at endpoint excluding endpoint-excluded_neighbor.
+    """Length of the shortest tree edge at endpoint excluding the edge to excluded_neighbor.
 
-    In the canonical-orientation statement this value is unique ("the other edge").
-    When degree > 2 in the tree, we use the shortest candidate to keep orientation
+    When degree > 2 in the tree we use the shortest candidate to keep orientation
     deterministic.
     """
     candidates = [
-        _edge_weight(T, endpoint, nbr)
+        float(T[endpoint][nbr]["weight"])
         for nbr in T.neighbors(endpoint)
         if nbr != excluded_neighbor
     ]
@@ -179,7 +117,7 @@ def orient_edge(
     T: nx.Graph | None = None,
     tree_edge: bool | None = None,
 ) -> Tuple[Hashable, Hashable]:
-    """Return an oriented edge.
+    """Return a canonically oriented edge.
 
     Parameters
     ----------
@@ -197,12 +135,12 @@ def orient_edge(
 
     Notes
     -----
-    If T/tree_edge are provided, apply canonical orientation:
-    1) Tree edge e=(u,v): compute omega(u), omega(v) as lengths of the
-       other incident tree edges; orient low->high.
-    2) Non-tree edge e=(u,v): compute omega(u), omega(v) as lengths of the
-       first tree edges on the unique u-v path in T; orient low->high.
-    Ties (non-generic lengths) fall back to deterministic node ordering.
+    Canonical orientation (Appendix A.2 of the paper):
+    1) Tree edge e=(u,v): omega(x) = length of the other incident tree edge at x
+       (0 if leaf). Orient low-omega -> high-omega.
+    2) Non-tree edge e=(u,v): omega(x) = length of the first tree edge on the
+       unique path from x toward the other endpoint in T. Orient low -> high.
+    Ties fall back to deterministic node ordering.
     """
     if T is None or tree_edge is None:
         return _deterministic_orient(u, v)
@@ -214,8 +152,8 @@ def orient_edge(
         if u == v:
             return (u, v)
         path = nx.shortest_path(T, source=u, target=v)
-        omega_u = _edge_weight(T, path[0], path[1])
-        omega_v = _edge_weight(T, path[-1], path[-2])
+        omega_u = float(T[path[0]][path[1]]["weight"])
+        omega_v = float(T[path[-1]][path[-2]]["weight"])
 
     if omega_u < omega_v:
         return (u, v)
@@ -223,13 +161,14 @@ def orient_edge(
         return (v, u)
     return _deterministic_orient(u, v)
 
+
 def compute_mst_and_edge_order(
     G: nx.Graph,
 ) -> Tuple[
     nx.Graph,
-    List[EdgeRef],
-    List[EdgeRef],
-    List[NonTreeEdgeRecord],
+    List[Tuple[Hashable, Hashable]],
+    List[Tuple[Hashable, Hashable]],
+    List[Tuple[Hashable, Hashable, float]],
 ]:
     """Compute a minimum spanning tree and a deterministic edge ordering.
 
@@ -243,197 +182,253 @@ def compute_mst_and_edge_order(
     T : networkx.Graph
         Minimum spanning tree of G.
     ordered_edges : list of tuple
-        Oriented edges e1,...,em with tree edges first, then non-tree edges.
-        For multigraphs, each tuple includes the edge key as (u, v, key).
+        Oriented edges e1,...,em with tree edges first, then non-tree edges
+        sorted ascending by weight (Algorithm 1, step 4).
     tree_edges : list of tuple
-        First n-1 canonically oriented tree edges sorted by ascending weight.
-        For multigraphs, each tuple includes the edge key.
+        First n-1 canonically oriented edges.
     non_tree_edges : list of tuple
-        Remaining g edges sorted by ascending weight:
-        - Graph: (u, v, weight)
-        - MultiGraph: (u, v, key, weight)
+        Remaining g edges as (u, v, weight), sorted ascending by weight.
     """
-    include_keys = G.is_multigraph()
     T = nx.minimum_spanning_tree(G, weight="weight")
 
-    tree_edges_with_weights: List[Tuple[EdgeRef, float]] = []
-    tree_edge_ids = set()
-    for u, v, key, d in _iter_edges_with_keys(T):
-        ou, ov = orient_edge(u, v, T=T, tree_edge=True)
-        tree_edges_with_weights.append(
-            (_edge_ref(ou, ov, key, include_keys=include_keys), float(d["weight"]))
-        )
-        tree_edge_ids.add(_edge_id(u, v, key if include_keys else None))
-
-    tree_edges_with_weights.sort(
-        key=lambda entry: (
-            entry[1],
-            repr(entry[0][0]),
-            repr(entry[0][1]),
-            repr(_edge_ref_key(entry[0])),
-        )
+    tree_edges = [orient_edge(u, v, T=T, tree_edge=True) for u, v in T.edges()]
+    # Tree-edge ordering within T does not affect Q (proven in Appendix A.2),
+    # but we sort for reproducibility.
+    tree_edges.sort(
+        key=lambda e: (float(T[e[0]][e[1]]["weight"]), repr(e[0]), repr(e[1]))
     )
-    tree_edges = [edge_ref for edge_ref, _ in tree_edges_with_weights]
 
-    non_tree_edges: List[NonTreeEdgeRecord] = []
-    for u, v, key, d in _iter_edges_with_keys(G):
-        edge_id = _edge_id(u, v, key if include_keys else None)
-        if edge_id in tree_edge_ids:
+    tree_edge_keys = {_undirected_edge_key(u, v) for u, v in T.edges()}
+
+    non_tree_edges: List[Tuple[Hashable, Hashable, float]] = []
+    for u, v, d in G.edges(data=True):
+        if _undirected_edge_key(u, v) in tree_edge_keys:
             continue
-
         ou, ov = orient_edge(u, v, T=T, tree_edge=False)
-        weight = float(d["weight"])
-        if include_keys:
-            non_tree_edges.append((ou, ov, key, weight))
-        else:
-            non_tree_edges.append((ou, ov, weight))
+        non_tree_edges.append((ou, ov, float(d["weight"])))
 
-    if include_keys:
-        non_tree_edges.sort(
-            key=lambda x: (x[3], repr(x[0]), repr(x[1]), repr(x[2]))
-        )
-        ordered_edges = tree_edges + [(u, v, key) for u, v, key, _ in non_tree_edges]
-    else:
-        non_tree_edges.sort(key=lambda x: (x[2], repr(x[0]), repr(x[1])))
-        ordered_edges = tree_edges + [(u, v) for u, v, _ in non_tree_edges]
+    # Non-tree edges MUST be sorted ascending by length (Algorithm 1, step 4).
+    non_tree_edges.sort(key=lambda x: (x[2], repr(x[0]), repr(x[1])))
+
+    ordered_edges = tree_edges + [(u, v) for u, v, _ in non_tree_edges]
 
     return T, ordered_edges, tree_edges, non_tree_edges
 
+
 def fundamental_cycle(
     T: nx.Graph,
-    edge: EdgeRef,
-) -> List[EdgeRef]:
-    """Return the oriented edge list for the fundamental cycle of an edge.
+    non_tree_edge: Tuple[Hashable, Hashable],
+) -> List[Tuple[Hashable, Hashable, float]]:
+    """Return signed oriented edges for the fundamental cycle of a non-tree edge.
+
+    The fundamental cycle σ induced by non-tree edge (u, v) is:
+        σ = (u→v)  +  tree-path from v back to u
+
+    Each returned entry is (src, dst, sign) where sign ∈ {+1, -1}:
+      +1  if the edge's canonical orientation agrees with the cycle traversal,
+      -1  otherwise.
 
     Parameters
     ----------
     T : networkx.Graph
-        A tree (typically an MST of the original graph).
-    edge : tuple
-        Non-tree edge that closes a unique cycle with T:
-        - Graph: (u, v)
-        - MultiGraph: (u, v, key)
+        Minimum spanning tree.
+    non_tree_edge : tuple (u, v)
+        Canonically oriented non-tree edge that closes the cycle.
 
     Returns
     -------
-    list of tuple
-        Oriented edges forming the fundamental cycle.
+    list of (src, dst, sign)
     """
-    include_keys = T.is_multigraph()
-    if include_keys and len(edge) != 3:
-        raise ValueError("For MultiGraph trees, edge must include its key.")
+    u, v = non_tree_edge
 
-    u, v = _edge_ref_endpoints(edge)
-    non_tree_key = _edge_ref_key(edge)
-    path = nx.shortest_path(T, source=u, target=v)
+    # Tree path goes from v back to u (completing the cycle after u→v).
+    path = nx.shortest_path(T, source=v, target=u)
 
-    cycle = []
+    signed_edges: List[Tuple[Hashable, Hashable, float]] = []
+
+    # --- tree-path edges (v → ... → u) ---
     for i in range(len(path) - 1):
         a, b = path[i], path[i + 1]
-        oa, ob = orient_edge(a, b, T=T, tree_edge=True)
-        tree_key = _resolve_edge_key(T, a, b) if include_keys else None
-        cycle.append(_edge_ref(oa, ob, tree_key, include_keys=include_keys))
+        canonical = orient_edge(a, b, T=T, tree_edge=True)
+        # Traversal direction is a→b; sign = +1 if canonical agrees, else -1.
+        sign = 1.0 if canonical == (a, b) else -1.0
+        signed_edges.append((canonical[0], canonical[1], sign))
 
-    ou, ov = orient_edge(u, v, T=T, tree_edge=False)
-    cycle.append(_edge_ref(ou, ov, non_tree_key, include_keys=include_keys))
-    return cycle
+    # --- the non-tree edge itself (u → v), always +1 in its own cycle ---
+    signed_edges.append((u, v, 1.0))
+
+    return signed_edges
+
 
 def cycle_edge_incidence_matrix(
     G: nx.Graph,
-) -> Tuple[np.ndarray, List[EdgeRef]]:
-    """Build the cycle-edge incidence matrix for the fundamental cycles.
+) -> Tuple[np.ndarray, List[Tuple[Hashable, Hashable]]]:
+    """Build the signed cycle-edge incidence matrix M.
+
+    M[i, j] = +1  if the j-th edge appears in the i-th fundamental cycle
+                   with the same orientation as ordered_edges[j],
+             = -1  if it appears with opposite orientation,
+             =  0  if it does not appear.
+
+    The block structure is M = [M_T | I_g] after the canonical edge ordering
+    (Algorithm 1 / eq. 1 of the paper).
 
     Parameters
     ----------
     G : networkx.Graph
-        Undirected weighted graph with numeric "weight" edge attributes.
+        Connected undirected weighted graph with "weight" edge attributes.
 
     Returns
     -------
-    M : numpy.ndarray
-        Binary matrix of shape (g, m) marking edges in each fundamental cycle.
+    M : numpy.ndarray, shape (g, m)
+        Signed cycle-edge incidence matrix.
     ordered_edges : list of tuple
         Oriented edges e1,...,em consistent with the columns of M.
-        For multigraphs, each edge tuple includes its key.
     """
     T, ordered_edges, tree_edges, non_tree_edges = compute_mst_and_edge_order(G)
 
     g = len(non_tree_edges)
     m = len(ordered_edges)
 
-    edge_index = {e: i for i, e in enumerate(ordered_edges)}
+    # Build forward lookup: canonical oriented edge -> column index.
+    edge_index: dict[Tuple[Hashable, Hashable], int] = {
+        e: i for i, e in enumerate(ordered_edges)
+    }
 
     M = np.zeros((g, m))
 
-    for i, non_tree_edge in enumerate(non_tree_edges):
-        cycle = fundamental_cycle(T, _non_tree_edge_ref(non_tree_edge))
+    for i, (u, v, _) in enumerate(non_tree_edges):
+        signed_cycle = fundamental_cycle(T, (u, v))
 
-        for e in cycle:
-            j = edge_index[e]
-            M[i, j] = 1  # orientation fixed, matches paper example
+        for (src, dst, sign) in signed_cycle:
+            canonical = (src, dst)
+            if canonical not in edge_index:
+                raise KeyError(
+                    f"Edge {canonical} not found in edge_index. "
+                    "This should not happen; check orient_edge consistency."
+                )
+            j = edge_index[canonical]
+            M[i, j] = sign
 
     return M, ordered_edges
 
+
 def length_matrices(
     G: nx.Graph,
-    ordered_edges: Sequence[EdgeRef],
+    ordered_edges: Sequence[Tuple[Hashable, Hashable]],
     tree_size: int,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Compute diagonal length matrices for tree and non-tree edges.
+    """Compute diagonal length matrices L_T and L_g.
 
     Parameters
     ----------
     G : networkx.Graph
-        Undirected weighted graph with numeric "weight" edge attributes.
+        Undirected weighted graph with "weight" edge attributes.
     ordered_edges : sequence of tuple
-        Oriented edges in the order e1,...,em.
-        For multigraphs, each edge tuple includes its key.
+        Oriented edges e1,...,em (tree edges first, then non-tree).
     tree_size : int
-        Number of tree edges (typically n - 1).
+        Number of tree edges (n - 1 for a connected graph).
 
     Returns
     -------
     L_T : numpy.ndarray
-        Diagonal matrix of tree edge lengths.
+        Diagonal matrix of tree-edge lengths, shape (tree_size, tree_size).
     L_g : numpy.ndarray
-        Diagonal matrix of non-tree edge lengths.
+        Diagonal matrix of non-tree-edge lengths, shape (g, g).
     """
-    lengths = []
-    for edge in ordered_edges:
-        u, v = _edge_ref_endpoints(edge)
-        key = _edge_ref_key(edge)
-        lengths.append(_edge_weight(G, u, v, key=key))
-
+    lengths = [G[u][v]["weight"] for u, v in ordered_edges]
     L = np.diag(lengths)
-
     L_T = L[:tree_size, :tree_size]
     L_g = L[tree_size:, tree_size:]
-
     return L_T, L_g
 
+
 def compute_Q(G: nx.Graph) -> np.ndarray:
-    """Compute the Q matrix for the graph's fundamental cycle space.
+    """Compute the tropical Torelli matrix Q for a connected weighted graph.
+
+    Implements Algorithm 1 from the paper:
+        Q = M_T L_T M_T^T + L_g
 
     Parameters
     ----------
     G : networkx.Graph
-        Undirected weighted graph with numeric "weight" edge attributes.
+        Connected undirected weighted graph with "weight" edge attributes.
 
     Returns
     -------
     numpy.ndarray
-        The matrix Q = M_T L_T M_T^T + L_g.
-    """
-    M, ordered_edges = cycle_edge_incidence_matrix(G)
-    n = G.number_of_nodes()
-    tree_size = n - 1
+        SPD matrix Q of shape (g, g), where g = m - n + 1 is the graph genus.
+        Returns an empty (0, 0) array for trees (g = 0).
 
+    Raises
+    ------
+    ValueError
+        If G is not connected. Use component-wise computation for disconnected
+        graphs (the paper handles this via a block-diagonal construction).
+    """
+    if not nx.is_connected(G):
+        raise ValueError(
+            "compute_Q requires a connected graph. "
+            "For disconnected graphs, call compute_Q on each connected component "
+            "and form a block-diagonal matrix."
+        )
+
+    n = G.number_of_nodes()
+    m = G.number_of_edges()
+    g = m - n + 1
+
+    if g == 0:
+        # Tree: tropical Torelli map is trivial; all trees map to the zero form.
+        return np.zeros((0, 0))
+
+    M, ordered_edges = cycle_edge_incidence_matrix(G)
+
+    tree_size = n - 1
     L_T, L_g = length_matrices(G, ordered_edges, tree_size)
 
     M_T = M[:, :tree_size]
-
     Q = M_T @ L_T @ M_T.T + L_g
     return Q
+
+
+def compute_Q_disconnected(G: nx.Graph) -> np.ndarray:
+    """Compute the block-diagonal tropical Torelli matrix for a (possibly disconnected) graph.
+
+    Parameters
+    ----------
+    G : networkx.Graph
+        Undirected weighted graph with "weight" edge attributes.
+
+    Returns
+    -------
+    numpy.ndarray
+        Block-diagonal SPD matrix Q.
+    """
+    blocks = []
+    for component_nodes in nx.connected_components(G):
+        subgraph = G.subgraph(component_nodes).copy()
+        Q_block = compute_Q(subgraph)
+        if Q_block.size > 0:
+            blocks.append(Q_block)
+
+    if not blocks:
+        return np.zeros((0, 0))
+
+    # Build block-diagonal matrix
+    total = sum(b.shape[0] for b in blocks)
+    Q_full = np.zeros((total, total))
+    offset = 0
+    for b in blocks:
+        s = b.shape[0]
+        Q_full[offset:offset + s, offset:offset + s] = b
+        offset += s
+
+    return Q_full
+
+
+# ---------------------------------------------------------------------------
+# Kernels
+# ---------------------------------------------------------------------------
 
 def pad_Q_matrices(Q1: np.ndarray, Q2: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
     """Zero-pad the smaller Q matrix so both have the same shape.
@@ -460,70 +455,11 @@ def pad_Q_matrices(Q1: np.ndarray, Q2: np.ndarray) -> Tuple[np.ndarray, np.ndarr
 
     return Q1_pad, Q2_pad
 
-def match_Q_dimensions(
-    Q1: np.ndarray,
-    Q2: np.ndarray,
-    strategy: str = "pad",
-    random_state: int | None = None,
-) -> Tuple[np.ndarray, np.ndarray]:
-    """
-    Match dimensions of Q1 and Q2 using either padding or random submatrix extraction.
 
-    Parameters
-    ----------
-    Q1, Q2 : numpy.ndarray
-        Square PSD matrices.
-    strategy : str, optional
-        "pad" (default) or "random_submatrix".
-    random_state : int or None
-        Seed for reproducibility when using random_submatrix.
+def ktte(Q1: np.ndarray, Q2: np.ndarray, gamma: float = 1.0) -> float:
+    """Tropical Torelli–Euclidean (TTE) kernel.
 
-    Returns
-    -------
-    Q1_new, Q2_new : numpy.ndarray
-        Matrices with identical shape.
-    """
-    n1 = Q1.shape[0]
-    n2 = Q2.shape[0]
-
-    if strategy == "pad":
-        return pad_Q_matrices(Q1, Q2)
-
-    if strategy == "random_submatrix":
-        rng = np.random.default_rng(random_state)
-
-        g0 = min(n1, n2)
-
-        def extract(Q, target_dim):
-            n = Q.shape[0]
-            if n == target_dim:
-                return Q
-            indices = rng.choice(n, size=target_dim, replace=False)
-            indices = np.sort(indices)
-            return Q[np.ix_(indices, indices)]
-
-        Q1_new = extract(Q1, g0)
-        Q2_new = extract(Q2, g0)
-
-        return Q1_new, Q2_new
-
-    raise ValueError("strategy must be 'pad' or 'random_submatrix'")
-
-
-def _symmetric_matrix_sqrt(Q: np.ndarray) -> np.ndarray:
-    """Matrix square root for symmetric PSD matrices via eigen-decomposition."""
-    eigvals, eigvecs = np.linalg.eigh(Q)
-    eigvals = np.clip(eigvals, a_min=0.0, a_max=None)
-    return (eigvecs * np.sqrt(eigvals)) @ eigvecs.T
-
-def ktte(
-    Q1: np.ndarray,
-    Q2: np.ndarray,
-    gamma: float = 1.0,
-    strategy: str = "pad",
-    random_state: int | None = None,
-) -> float:
-    """Tropical Torelli–Euclidean kernel.
+        k_TTE(G1, G2) = exp(-gamma * ||Q1 - Q2||_F^2)
 
     Parameters
     ----------
@@ -535,60 +471,83 @@ def ktte(
     Returns
     -------
     float
-        Kernel value.
+        Kernel value in (0, 1].
     """
-    Q1p, Q2p = match_Q_dimensions(
-        Q1, Q2, strategy=strategy, random_state=random_state
-    )
-    diff = Q1p - Q2p
+    Q1p, Q2p = pad_Q_matrices(Q1, Q2)
+    frob_sq = np.linalg.norm(Q1p - Q2p, ord="fro") ** 2
+    return float(np.exp(-gamma * frob_sq))
 
-    # Q is symmetric, so use diagonal + upper triangle only.
-    diag_sq = np.sum(np.diag(diff) ** 2)
-    upper_sq = np.sum(diff[np.triu_indices_from(diff, k=1)] ** 2)
-    frob_sq = diag_sq + 2.0 * upper_sq
-    print( f'Forbenius Product {frob_sq}')
-    return np.exp(-gamma * frob_sq)
 
-def kttw(
-    Q1: np.ndarray,
-    Q2: np.ndarray,
-    gamma: float = 1.0,
-    strategy: str = "pad",
-    random_state: int | None = None,
-) -> float:
-    """Tropical Torelli–Wasserstein kernel using matrix square roots.
+def kttw(Q1: np.ndarray, Q2: np.ndarray, gamma: float = 1.0) -> float:
+    """Tropical Torelli–Wasserstein (TTW) kernel.
+
+    Uses the Bures–Wasserstein distance (eq. 3 of the paper):
+        W^2(Q1, Q2) = Tr(Q1) + Tr(Q2) - 2 Tr(sqrt(sqrt(Q1) Q2 sqrt(Q1)))
+
+        k_TTW(G1, G2) = exp(-gamma * W^2(Q1, Q2))
 
     Parameters
     ----------
     Q1, Q2 : numpy.ndarray
-        PSD matrices of the same shape.
+        PSD matrices (square).
     gamma : float, optional
         Kernel bandwidth.
 
     Returns
     -------
     float
-        k_TTW(Q1, Q2).
+        Kernel value in (0, 1].
     """
-    Q1, Q2 = match_Q_dimensions(
-        Q1, Q2, strategy=strategy, random_state=random_state
-    )
+    Q1p, Q2p = pad_Q_matrices(Q1, Q2)
 
-    sqrtQ1 = _symmetric_matrix_sqrt(Q1)
-    middle = sqrtQ1 @ Q2 @ sqrtQ1
-    middle = 0.5 * (middle + middle.T)
+    sqrtQ1 = sqrtm(Q1p)
+    middle = sqrtQ1 @ Q2p @ sqrtQ1
+    sqrt_middle = sqrtm(middle)
 
-    middle_eigs = np.linalg.eigvalsh(middle)
-    middle_eigs = np.clip(middle_eigs, a_min=0.0, a_max=None)
-    trace_sqrt_middle = np.sum(np.sqrt(middle_eigs))
+    W2 = np.trace(Q1p) + np.trace(Q2p) - 2.0 * np.trace(sqrt_middle)
+    W2 = float(np.real(W2))  # imaginary parts are numerical noise; discard
 
-    W2 = (
-        np.trace(Q1)
-        + np.trace(Q2)
-        - 2.0 * trace_sqrt_middle
-    )
+    return float(np.exp(-gamma * W2))
 
-    # numerical safety: imaginary parts should be ~0
-    W2 = np.real(W2)
 
-    return np.exp(-gamma * W2)
+# ---------------------------------------------------------------------------
+# Quick self-test: reproduce the paper's Appendix A.3 example
+# ---------------------------------------------------------------------------
+
+def _build_paper_example() -> nx.Graph:
+    """Construct the toy graph from Appendix A.3.
+
+    6 nodes, 8 edges with ℓ(eᵢ) = i.
+    Expected Q = [[6, 0, 2], [0, 18, 6], [2, 6, 20]].
+    """
+    G = nx.Graph()
+    # Nodes 1-6 (matching the figure labels)
+    edges = [
+        (1, 2, 1),  # e1
+        (2, 3, 2),  # e2
+        (1, 3, 3),  # e3  <- non-tree (closes cycle with e1, e2)
+        (3, 4, 4),  # e4
+        (4, 5, 5),  # e5
+        (4, 6, 6),  # e6
+        (5, 6, 7),  # e7  <- non-tree (closes cycle with e5, e6)
+        (2, 6, 8),  # e8  <- non-tree (closes cycle with e2, e4, e6)
+    ]
+    for u, v, w in edges:
+        G.add_edge(u, v, weight=w)
+    return G
+
+
+if __name__ == "__main__":
+    G = _build_paper_example()
+    Q = compute_Q(G)
+    print("Computed Q:")
+    print(Q)
+    print()
+    expected = np.array([[6, 0, 2], [0, 18, 6], [2, 6, 20]], dtype=float)
+    print("Expected Q (Appendix A.3):")
+    print(expected)
+    print()
+    print("Match:", np.allclose(Q, expected))
+
+
+

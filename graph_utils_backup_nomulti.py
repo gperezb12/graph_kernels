@@ -291,6 +291,7 @@ def compute_Q(G: nx.Graph) -> np.ndarray:
         The matrix Q = M_T L_T M_T^T + L_g.
     """
     M, ordered_edges = cycle_edge_incidence_matrix(G)
+    print(M)
     n = G.number_of_nodes()
     tree_size = n - 1
 
@@ -344,7 +345,6 @@ def ktte(Q1: np.ndarray, Q2: np.ndarray, gamma: float = 1.0) -> float:
     Q1p, Q2p = pad_Q_matrices(Q1, Q2)
     diff = Q1p - Q2p
     frob_sq = np.linalg.norm(diff, ord="fro") ** 2
-    print( f'Forbenius Product {frob_sq}')
     return np.exp(-gamma * frob_sq)
 
 def kttw(Q1: np.ndarray, Q2: np.ndarray, gamma: float = 1.0) -> float:
