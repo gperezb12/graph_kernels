@@ -343,7 +343,7 @@ def length_matrices(
     return L_T, L_g
 
 
-def compute_Q(G: nx.Graph) -> np.ndarray:
+def compute_Q(G: nx.Graph, alpha=1.0) -> np.ndarray:
     """Compute the tropical Torelli matrix Q for a connected weighted graph.
 
     Implements Algorithm 1 from the paper:
@@ -387,7 +387,7 @@ def compute_Q(G: nx.Graph) -> np.ndarray:
     L_T, L_g = length_matrices(G, ordered_edges, tree_size)
 
     M_T = M[:, :tree_size]
-    Q = M_T @ L_T @ M_T.T + L_g
+    Q = M_T @ L_T @ M_T.T + alpha* L_g
     return Q
 
 
